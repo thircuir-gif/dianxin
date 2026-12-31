@@ -308,11 +308,22 @@ const DS = (() => {
   // gathered bag: xiaolongbao, baozi, momo, shengjian
   M.pouch = (p, rnd) => {
     const R = p.dia / 2, H = p.hgt, zc = H * (.46 - .18 * p.sag), F = folds(p.pleats, p.irr, rnd, true), ph0 = rnd() * TAU, ks = p.knot, Rk = R * (.12 + .1 * ks), tilt = [(rnd() - .5) * .1 * p.irr * R, (rnd() - .5) * .1 * p.irr * R];
+    // The last pinch crowds a pair of pleats and draws the mouth into an oval.
+    // Use the existing fold phase so this consumes no additional random numbers.
+    const soup = p.type === 'xlb', pinch = soup ? Math.min(.15, .25 * p.irr) * sst(0, .45, ks) : 0;
+    const ca = Math.cos(ph0), sa = Math.sin(ph0);
     let d = 0, n = 0, rb = R, D = 0, A = 0, up1 = 0, x0 = 0, y0 = 0, cx = 0, sx = 0;
-    return { bb: disc(R * 1.05), top: H + 5 + p.peak + 2 * ks, zpart: zc,
+    return { bb: disc(R * 1.05), top: H + 5 + p.peak + 2 * ks + (soup ? Math.max(0, p.depth - 2) : 0), zpart: zc,
       col(x, y) {
         x0 = x; y0 = y; d = Math.hypot(x, y); if (d > R * 1.06 + 5) return false; cx = d > 1e-6 ? x / d : 1; sx = d > 1e-6 ? y / d : 0; rb = R * lump(cx, sx, p.irr); n = d / rb;
-        const w = sst(1, 0, n), X = x - tilt[0] * w, Y = y - tilt[1] * w, r = Math.hypot(X, Y), rr = r / rb; // the knot sits a little off centre
+        const w = sst(1, 0, n);
+        let X = x - tilt[0] * w, Y = y - tilt[1] * w, r = Math.hypot(X, Y);
+        if (pinch && r < 2.15 * Rk) {
+          const t = 1 - pinch * (1 - sst(.75, 2.15, r / Rk));
+          const u = (X * ca + Y * sa) / t, v = (Y * ca - X * sa) * t;
+          X = u * ca - v * sa; Y = v * ca + u * sa; r = Math.hypot(u, v);
+        }
+        const rr = r / rb;
         const tw = p.swirl * (1.9 * Math.pow(Math.max(0, 1 - rr), 1.6) + .5 * gs(rr, .2)); F.at((Math.atan2(Y, X) + tw + ph0 + p.irr * .13 * noise(X * .13, Y * .13, 9) * sst(.1, .5, rr)) / TAU);
         const wide = TAU * r / p.pleats, rc = p.reach * F.reach[F.i], fade = sst(rc, rc * .5, rr), s = lap(F.u, .68), a = Math.min(p.depth * F.amp[F.i], .7 * wide);
         D = a * fade * s - .42 * Math.min(p.depth * .85, .6 * wide) * sst(p.reach, p.reach * .5, rr) + p.peak * gs(rr, .3) * (1 - .3 * gs(rr, .12));
@@ -321,7 +332,8 @@ const DS = (() => {
       },
       at(z) {
         let f = domeAt(n, rb, z, zc, H, zc * 1.12, 2.25, 2.6); const up = z > zc ? (z - zc) / (H - zc) : (z - zc) / zc, w = sst(-.15, .3, up);
-        if (Math.abs(f) < 9) { f += D * w; if (Math.abs(f) < 3) { f += skin(p, x0, y0, z); if (up > .25) f += sprinkle(p.top, p.topAmt, x0, y0, sst(.25, .6, up)); } }
+        // A pulled soup dumpling can rise more than 9 mm above the base dome.
+        if (soup || Math.abs(f) < 9) { f += D * w; if (Math.abs(f) < 3) { f += skin(p, x0, y0, z); if (up > .25) f += sprinkle(p.top, p.topAmt, x0, y0, sst(.25, .6, up)); } }
         if (p.crisp) { const e = p.crisp * (1 - sst(1.5, 4, z)); if (AX.on) AX.brown = Math.max(AX.brown, 1 - sst(1.5, 6.5, z + 1.2 * noise(x0 * .2, y0 * .2, 3))); f += e * (.9 + .35 * noise(x0 * .5, y0 * .5, 2)); }
         return smin(f, z, 2.4);
       } };
@@ -997,8 +1009,44 @@ const DS = (() => {
   }
   // ---------- plaster mold ----------
   // blocks around the piece; small cones on the meeting faces help the parts find each other
+  // Keep the master's samples through the cavity. Farther out in the plaster
+  // use wider cells. Cap the actual padded grid before allocating either array.
+  function moldGrid(lo, hi, low, high, step, scale, budget) {
+    if (!(step > 0 && scale > 0) || ![step, scale, ...lo, ...hi, ...low, ...high].every(Number.isFinite)
+      || high.some((v, d) => v < low[d])) throw Error('Check model dimensions before making the mold.');
+    for (let hm = step; ; ) {
+      const outer = Math.max(hm, Math.min(4 * hm, 1.2 / scale));
+      const axes = lo.map((a, d) => {
+        const start = low[d] - 3 * hm, span = Math.ceil((high[d] - low[d]) / hm) + 6;
+        const left = Math.max(0, Math.ceil((start - a) / outer)) + 2;
+        const right = Math.max(0, Math.ceil((hi[d] - start - span * hm) / outer)) + 2;
+        return Float64Array.from({ length: left + span + 1 + right }, (_, i) => {
+          const j = i - left, u = clamp(j, 0, span);
+          return start + u * hm + (j - u) * outer;
+        });
+      });
+      const N = axes.map(a => a.length), count = N[0] * N[1] * N[2];
+      if (count <= budget) return { axes, N, hm };
+      hm *= Math.max(1.025, Math.cbrt(count / budget));
+    }
+  }
+  function moldMesh(block, axes) {
+    if (!axes) return nets(block);
+    // Extract in grid coordinates, then map position and normal to millimetres.
+    const m = nets({ ...block, h: 1, x0: 0, y0: 0, z0: 0 }), { pos, nor } = m;
+    for (let v = 0; v < pos.length; v += 3) {
+      for (let d = 0; d < 3; d++) {
+        const a = axes[d], x = pos[v + d], i = Math.min(a.length - 2, Math.floor(x)), delta = a[i + 1] - a[i];
+        pos[v + d] = a[i] + (x - i) * delta;
+        nor[v + d] /= delta;
+      }
+      const len = Math.hypot(nor[v], nor[v + 1], nor[v + 2]) || 1;
+      for (let d = 0; d < 3; d++) nor[v + d] /= len;
+    }
+    return m;
+  }
   function molds(E, hmF) {
-    const S = E.S, w = E.p.plasterWall * (100 - E.p.shrink) / 100 / S, hm = hmF / S, { F, nx, ny, nz, h, x0, y0, z0 } = E, sx = ny * nz; // two halves: the block is squared to the seam, so no part ends in a thin corner
+    const S = E.S, w = E.p.plasterWall * (100 - E.p.shrink) / 100 / S, { F, nx, ny, nz, h, x0, y0, z0 } = E, sx = ny * nz; // two halves: the block is squared to the seam, so no part ends in a thin corner
     const two = E.wedges && E.wedges.length === 2, rc = two ? E.wedges[0].c : 1, rs = two ? E.wedges[0].s : 0, WG = !E.wedges ? null : two ? [{ c: 1, s: 0 }, { c: -1, s: 0 }] : E.wedges, wx = (X, Y) => X * rc - Y * rs, wy = (X, Y) => X * rs + Y * rc;
     const b = [1e9, 1e9, 1e9, -1e9, -1e9, -1e9]; for (let i = 0; i < nx; i++) for (let j = 0; j < ny; j++) { const x = x0 + i * h, y = y0 + j * h, X = x * rc + y * rs, Y = y * rc - x * rs; for (let k = 0, q = (i * ny + j) * nz; k < nz; k++) if (F[q + k] > 0) { b[0] = Math.min(b[0], X); b[1] = Math.min(b[1], Y); b[2] = Math.min(b[2], k); b[3] = Math.max(b[3], X); b[4] = Math.max(b[4], Y); b[5] = Math.max(b[5], k); } }
     const lo = [b[0] - w, b[1] - w, E.Lsp ? z0 + b[2] * h + .6 : -w], hi = [b[3] + w, b[4] + w, z0 + b[5] * h + w], kr = Math.min(9 / S, w * .32);
@@ -1011,20 +1059,34 @@ const DS = (() => {
     // two halves without a bottom also lock into each other, with a cone on each end of the seam
     const seam = two ? [1, -1].map(e => { const c = 0, g = e, r = Math.min(...[[c, 0], [g, 1]].map(([v, q]) => Math.abs(v) > 1e-6 ? (v > 0 ? hi[q] - w * .5 : lo[q] + w * .5) / v : 1e9)); return [c * r, g * r, E.Lsp ? lerp(0, z0 + b[5] * h, .45) : lerp(lo[2], hi[2], .45)]; }) : [];
     const lock = (x, y, z) => { let v = 0; for (const q of seam) v += cone(Math.hypot(x - q[0], y - q[1], z - q[2])); return v; };
-    const N = [0, 1, 2].map(q => Math.ceil((hi[q] - lo[q]) / hm) + 5), O = lo.map(v => v - 2 * hm), out = [];
+    const grid = hmF == null ? moldGrid(lo, hi, [b[0], b[1], z0 + b[2] * h],
+      [b[3], b[4], z0 + b[5] * h], h, S, 18e6) : null;
+    const hm = grid ? grid.hm : hmF / S, axes = grid && grid.axes;
+    const N = grid ? grid.N : lo.map((v, q) => Math.ceil((hi[q] - v) / hm) + 5), O = lo.map(v => v - 2 * hm), out = [];
     E.parts.forEach((P, n) => {
       if (P.off) return; const Gd = new Float32Array(N[0] * N[1] * N[2]), W0 = n > 1 ? WG[n - 2] : null;
       for (let i = 0; i < N[0]; i++) for (let j = 0; j < N[1]; j++) {
-        const x = O[0] + i * hm, y = O[1] + j * hm, zb = zB(x, y), zl = zL ? zL(x, y) : 1e9; let sd = 1e9; if (W0) for (const g of WG) if (g !== W0) { const a = W0.c - g.c, c = W0.s - g.s, L = Math.hypot(a, c); sd = Math.min(sd, (x * a + y * c) / L); }
-        for (let k = 0; k < N[2]; k++) { const z = O[2] + k * hm; let v = Math.min(x - lo[0], hi[0] - x, y - lo[1], hi[1] - y, z - lo[2], hi[2] - z); if (v > -2 * hm) { if (n === 1) v = Math.min(v, zb - z); else if (n === 0) v = Math.min(v, E.sided ? (z - zl) * .4 : z - zb, z - zb); else v = Math.min(v, z - zb, (zl - z) * (zL ? .4 : 1), seam.length ? sd + (n === 2 ? 1 : -1) * lock(x, y, z) : sd); v = Math.min(v, -at(wx(x, y), wy(x, y), z)); } Gd[(i * N[1] + j) * N[2] + k] = v; }
+        const x = axes ? axes[0][i] : O[0] + i * hm, y = axes ? axes[1][j] : O[1] + j * hm, zb = zB(x, y), zl = zL ? zL(x, y) : 1e9; let sd = 1e9; if (W0) for (const g of WG) if (g !== W0) { const a = W0.c - g.c, c = W0.s - g.s, L = Math.hypot(a, c); sd = Math.min(sd, (x * a + y * c) / L); }
+        for (let k = 0; k < N[2]; k++) { const z = axes ? axes[2][k] : O[2] + k * hm; let v = Math.min(x - lo[0], hi[0] - x, y - lo[1], hi[1] - y, z - lo[2], hi[2] - z); if (v > -2 * hm) { if (n === 1) v = Math.min(v, zb - z); else if (n === 0) v = Math.min(v, E.sided ? (z - zl) * .4 : z - zb, z - zb); else v = Math.min(v, z - zb, (zl - z) * (zL ? .4 : 1), seam.length ? sd + (n === 2 ? 1 : -1) * lock(x, y, z) : sd); v = Math.min(v, -at(wx(x, y), wy(x, y), z)); } Gd[(i * N[1] + j) * N[2] + k] = v; }
       }
-      const m = nets({ F: Gd, nx: N[0], ny: N[1], nz: N[2], h: hm, x0: O[0], y0: O[1], z0: O[2] }); if (two) for (const A of [m.pos, m.nor]) for (let v = 0; v < A.length; v += 3) { const X = A[v], Y = A[v + 1]; A[v] = wx(X, Y); A[v + 1] = wy(X, Y); } for (let v = 0; v < m.pos.length; v++) m.pos[v] *= S; out.push({ name: P.name, dir: P.dir, pos: m.pos, idx: m.idx, nor: m.nor, volume: volume(m) });
+      const block = { F: Gd, nx: N[0], ny: N[1], nz: N[2], h: hm, x0: O[0], y0: O[1], z0: O[2] };
+      if (axes) joinDiagonals(block, null, true);
+      const m = moldMesh(block, axes); if (two) for (const A of [m.pos, m.nor]) for (let v = 0; v < A.length; v += 3) { const X = A[v], Y = A[v + 1]; A[v] = wx(X, Y); A[v + 1] = wy(X, Y); } for (let v = 0; v < m.pos.length; v++) m.pos[v] *= S; out.push({ step: hm * S, name: P.name, dir: P.dir, pos: m.pos, idx: m.idx, nor: m.nor, volume: volume(m) });
     }); return out;
   }
   function openEdges(m) { const n = m.idx.length, K = new Float64Array(n), I = m.idx; for (let t = 0; t < n; t += 3) for (let e = 0; e < 3; e++) { const a = I[t + e], b = I[t + (e + 1) % 3]; K[t + e] = (a < b ? a * 4294967296 + b : b * 4294967296 + a) * 1; } K.sort(); let o = 0; for (let i = 0; i < n;) { let j = i + 1; while (j < n && K[j] === K[i]) j++; if ((j - i) % 2) o++; i = j; } return o; }
   function volume(m) { const p = m.pos, I = m.idx; let v = 0; for (let t = 0; t < I.length; t += 3) { const a = 3 * I[t], b = 3 * I[t + 1], c = 3 * I[t + 2]; v += p[a] * (p[b + 1] * p[c + 2] - p[b + 2] * p[c + 1]) - p[a + 1] * (p[b] * p[c + 2] - p[b + 2] * p[c]) + p[a + 2] * (p[b] * p[c + 1] - p[b + 1] * p[c]); } return Math.abs(v / 6); }
   function stl(m, k) { const p = m.pos, I = m.idx, n = I.length / 3, u8 = new Uint8Array(84 + 50 * n), dv = new DataView(u8.buffer); 'Dim Sum Studio, millimetres'.split('').forEach((c, i) => u8[i] = c.charCodeAt(0)); dv.setUint32(80, n, true); let o = 84; for (let t = 0; t < n; t++) { const q = [0, 1, 2].map(e => 3 * I[3 * t + e]), [a, b, c] = q, ux = p[b] - p[a], uy = p[b + 1] - p[a + 1], uz = p[b + 2] - p[a + 2], vx = p[c] - p[a], vy = p[c + 1] - p[a + 1], vz = p[c + 2] - p[a + 2]; let X = uy * vz - uz * vy, Y = uz * vx - ux * vz, Z = ux * vy - uy * vx; const l = Math.hypot(X, Y, Z) || 1; dv.setFloat32(o, X / l, true); dv.setFloat32(o + 4, Y / l, true); dv.setFloat32(o + 8, Z / l, true); o += 12; for (const e of q) for (let d = 0; d < 3; d++) { dv.setFloat32(o, p[e + d] * k, true); o += 4; } o += 2; } return u8; }
-  return { build, plan, molds, volume, stl, defaults, idea, range, DEF, TYPES, PAR, SEEDS, SKINS, PATTERNS, BORDERS, EDGES, rng, motifAt: (p, x, y) => { SEED = (p.seed | 0) + 1; return motif(p, x, y); }, setMap: m => { MAP = m; } };
+  const spanOf = p => { const u = TYPES[p.type].use, a = u.includes('len') ? p.len : p.dia, b = u.includes('len') ? Math.max(p.belly || 0, 30) * (p.rolls && p.type !== 'jiaozi' && TYPES[p.type].model === 'rolls' ? p.rolls : 1) : p.dia; return Math.sqrt(a * b); };
+  const stepOf = (p, fine) => fine ? clamp(spanOf(p) / 185, .26, 1) : clamp(spanOf(p) / 72, .6, 2.4);
+  function exportStep(p, resolution) {
+    // Capture and meshing both use life-size coordinates. Scale is applied once afterwards.
+    const requested = +resolution * (TYPES[p.type].group === 'Steamer' ? 1.5 : 1);
+    const target = +resolution <= .3 ? Math.min(requested, stepOf(p, true)) : requested;
+    const height = p.hgt + (p.pour ? p.spareLen / p.scale : 0) + 6;
+    return Math.max(target, Math.cbrt(spanOf(p) ** 2 * height / 6.5e7));
+  }
+  return { build, plan, spanOf, stepOf, exportStep, molds, volume, stl, defaults, idea, range, DEF, TYPES, PAR, SEEDS, SKINS, PATTERNS, BORDERS, EDGES, rng, motifAt: (p, x, y) => { SEED = (p.seed | 0) + 1; return motif(p, x, y); }, setMap: m => { MAP = m; } };
 })();
 
 
@@ -1033,8 +1095,8 @@ const DS = (() => {
 onmessage = e => {
   const { id, type, p, h, opt, map } = e.data;
   try {
-    const B = DS.build(p, { h, map, cls: true, colour: type !== 'export', lines: type === 'build', quick: type === 'thumb', keep: !!(opt && opt.hm), check: type === 'export' }), tr = [];
-    if (B.E) { B.blocks = DS.molds(B.E, opt.hm); delete B.E; for (const b of B.blocks) { if (type === 'export') { b.stl = DS.stl(b, 100 / (100 - p.shrink)); tr.push(b.stl.buffer); } tr.push(b.pos.buffer, b.idx.buffer, b.nor.buffer); } }
+    const B = DS.build(p, { h, map, cls: true, colour: type !== 'export', lines: type === 'build', quick: type === 'thumb', keep: !!(opt && (opt.hm || opt.molds)), check: type === 'export' }), tr = [];
+    if (B.E) { B.blocks = DS.molds(B.E, opt.hm); delete B.E; B.info.moldStep = B.blocks[0].step; for (const b of B.blocks) { if (type === 'export') { b.stl = DS.stl(b, 100 / (100 - p.shrink)); tr.push(b.stl.buffer); delete b.pos; delete b.idx; delete b.nor; } else tr.push(b.pos.buffer, b.idx.buffer, b.nor.buffer); } }
     if (type === 'export') { B.stl = DS.stl(B, 100 / (100 - p.shrink)); tr.push(B.stl.buffer); }
     tr.push(B.pos.buffer, B.idx.buffer, B.nor.buffer, B.cls.buffer); if (B.col) tr.push(B.col.buffer); if (B.lines) tr.push(B.lines.buffer);
     postMessage({ id, res: B }, tr);
@@ -1249,8 +1311,7 @@ function partCols(B) { const C = new Float32Array(B.pos.length), I = B.idx; for 
 const resize = () => { const r = canvas.parentElement.getBoundingClientRect(); renderer.setSize(r.width, r.height, false); camera.aspect = r.width / Math.max(1, r.height); camera.updateProjectionMatrix(); }; const stageRO = new ResizeObserver(resize); stageRO.observe(canvas.parentElement); resize();
 
 let state = null, view = 'clay', busy = false, dirty = false, timer = 0, refit = true, moldState = null, setState = null, setDirty = true, setRun = 0;
-const spanOf = p => { const u = DS.TYPES[p.type].use, a = u.includes('len') ? p.len : p.dia, b = u.includes('len') ? Math.max(p.belly || 0, 30) * (p.rolls && p.type !== 'jiaozi' && DS.TYPES[p.type].model === 'rolls' ? p.rolls : 1) : p.dia; return Math.sqrt(a * b); };
-const stepOf = (p, fine) => fine ? clamp(spanOf(p) / 185, .26, 1) : clamp(spanOf(p) / 72, .6, 2.4); // in life-size mm: scale is applied after
+const { spanOf, stepOf } = DS;
 function change(k) { setDirty = true; if (['shrink', 'plasterWall'].includes(k) && state) { info(); if (k === 'plasterWall') { moldState = null; if (view === 'mold') setView('mold'); } return; } clearTimeout(timer); moldState = null; dirty = true; if (!busy && view !== 'set') rebuild(false); }
 async function rebuild(fine) {
   busy = true; dirty = false; $('#busy').hidden = false; $('#busy').textContent = fine ? 'Folding the fine details…' : 'Shaping…';
@@ -1354,14 +1415,14 @@ $('#export').onclick = async () => {
   try {
     const p = clone(P), k = k1(), files = {}, base = (exWhat === 'set' && p.set.mix.length > 1 ? 'dim sum basket' : p.name || 'dumpling').replace(/[^\p{L}\w\- ]+/gu, '').trim().replace(/\s+/g, '-').toLowerCase() || 'dumpling', molds = $('#exMold').checked, W = helpers(), sum = [], isSet = exWhat === 'set'; let tris = 0, list;
     if (isSet) { if (setDirty || !setState) { say('note', 'Filling the basket…'); const v = view; view = 'none'; await buildSet(); view = v; if (!setState) throw new Error('the basket could not be filled.'); } list = [...setState.items.map((q, i) => ['piece-' + String(i + 1).padStart(2, '0') + '-' + DS.TYPES[q.p.type].label.toLowerCase().replace(/\s+/g, '-'), { ...q.p, pour: p.pour }]), ...['hoop', 'floor', 'lid', 'loop'].map(t => ['steamer-' + { hoop: 'wall', floor: 'floor', lid: 'lid', loop: 'handle' }[t], { ...setState.p[t], pour: DS.defaults(t).pour && p.pour }])]; } else list = [[base, p]];
-    let one = null, nx = 0, done = 0; await Promise.all(W.map(async w => { while (nx < list.length) { const [n, q] = list[nx++], big = steamer(q.type), h = Math.max(+p.exRes * (big ? 1.5 : 1), Math.cbrt(spanOf(q) ** 2 * (q.hgt + (q.pour ? q.spareLen : 0) + 6) / 6.5e7)); const B = await job(w, 'export', q, h, molds ? { hm: clamp(spanOf(q) * (q.scale || 1) / 130, .6, 2.4) } : null), I = B.info; if (I.catchArea > .5) throw new Error(`${n}: ${Math.ceil(I.catchArea)} mm² would still catch in the mold, so nothing was saved. Change the last setting a little.`);
+    let one = null, nx = 0, done = 0; await Promise.all(W.map(async w => { while (nx < list.length) { const [n, q] = list[nx++], h = DS.exportStep(q, p.exRes); const B = await job(w, 'export', q, h, { molds }), I = B.info; if (I.catchArea > .5) throw new Error(`${n}: ${Math.ceil(I.catchArea)} mm² would still catch in the mold, so nothing was saved. Change the last setting a little.`);
       if (q.pour && !I.spareOk) throw Error(n + ' needs a different tube size or finer mesh. You can also turn the tube off.');
       files[`print/${n}.stl`] = B.stl; for (const b of B.blocks || []) files[`mold/${n}/${n}-mold-${b.name}.stl`] = b.stl; tris += I.tris; sum.push([n, q, I, h]); if (!isSet) one = B; done++; if (list.length > 1) say('note', `Building the print meshes, ${done} of ${list.length}…`); } }));
     if ($('#exJson').checked) { const ids = [p.own, ...p.set.mix.map(q => q.own)].filter(i => i && OWN[i]); files[`${base}-settings.json`] = fflate.strToU8(JSON.stringify({ dianxin: 1, params: p, motifs: Object.fromEntries(ids.map(i => [i, OWN[i]])) })); }
     if ($('#exPics').checked) { say('note', 'Taking pictures…'); if (isSet) { files[`${base}-basket-porcelain.png`] = await png(snap(null, 2000, 1400, { set: setState, lid: p.set.lid })); files[`${base}-basket-as-food.png`] = await png(snap(null, 2000, 1400, { set: setState, lid: p.set.lid, food: 1 })); } else { const B = await job(W[0], 'build', { ...p, pour: p.pour }, stepOf(p, true)); files[`${base}-porcelain.png`] = await png(snap(B, 1800, 1300)); files[`${base}-as-food.png`] = await png(snap(B, 1800, 1300, { food: 1 }));
       const cv = document.createElement('canvas'); cv.width = 2100; cv.height = 860; const c = cv.getContext('2d'); c.fillStyle = '#fff'; c.fillRect(0, 0, 2100, 860); c.fillStyle = '#1f1d1a'; c.font = '600 30px Figtree, sans-serif'; c.fillText(`${p.name}: ${B.info.parts.length} mold parts, parting lines in red`, 30, 48); [[0, .02, 'Side'], [-.5, .8, 'From above'], [0, -1.56, 'From below, onto the pour spare']].forEach(([az, el, t], i) => { c.drawImage(snap(B, 700, 700, { parts: 1, bg: 0xffffff, az, el, exp: .95 }), i * 700, 90); c.fillStyle = '#1f1d1a'; c.font = '22px Figtree, sans-serif'; c.fillText(t, i * 700 + 30, 835); }); files[`${base}-mold-lines.png`] = await png(cv); } }
     sum.sort((a, b) => a[0] < b[0] ? -1 : 1); const lidded = sum.some(s => s[2].parts.includes('lid'));
-    files['README.txt'] = fflate.strToU8([`Dianxin Studio: ${p.name}`, '', `${CLAYS[p.clay].name}, ${p.shrink}% shrinkage: every print file is enlarged x${k.toFixed(4)}. All files in millimetres, Z up.`, '', 'PIECES (fired size > print size)', ...sum.map(([n, q, I, h]) => `- ${n}: ${mmx(I.size)} mm > ${mmx(I.size.map(v => v * k))} mm, ${I.parts.length} mold parts (${I.parts.join(', ')}), mesh detail ${h.toFixed(2)} mm. ${I.spareLen ? `Printed tube Ø${(I.spareD*k).toFixed(1)} mm to Ø${(I.tipD*k).toFixed(1)} mm nominal tip, ${(I.spareLen*k).toFixed(1)} mm long` : 'No tube. Plan filling separately'}${I.open ? `, ${I.open} open edges` : ''}`), '', 'MOLDS', 'Two-part molds open straight up and down at the widest line (red in the mold-lines picture).', ...(lidded ? ['Molds with side parts: take the lid part off first, straight up. Then slide the sides straight out. If there is no bottom part, the sides also carry the foot of the piece and meet at the pour hole.'] : []), 'The number of parts is calculated from each shape: the fewest that pull off cleanly without changing it.', `Every surface was checked against its own pulling direction: no undercuts. Body draft setting ${p.draft} degrees.`, ...(sum.some(s => s[2].spareLen) ? ['Check drainage through each tube and trim at leather-hard.'] : []), ...(isSet ? ['', 'STEAMER', 'Wall, floor, lid and handle are cast on their own. The floor drops onto the ledge inside the wall. Join the handle to the lid with slip at leather-hard. The lid has no spare: it is an open shell, solid cast it or add your own pour hole at the rim. The wall is a ring: confirm the inlet under the wall and vent on the opposite side.'] : []), '', `Plaster walls ${p.plasterWall} mm. These designs were checked on the computer, not test cast.`, ''].join('\n'));
+    files['README.txt'] = fflate.strToU8([`Dianxin Studio: ${p.name}`, '', `${CLAYS[p.clay].name}, ${p.shrink}% shrinkage: every print file is enlarged x${k.toFixed(4)}. All files in millimetres, Z up.`, '', 'PIECES (fired size > print size)', ...sum.map(([n, q, I, h]) => `- ${n}: ${mmx(I.size)} mm > ${mmx(I.size.map(v => v * k))} mm, ${I.parts.length} mold parts (${I.parts.join(', ')}), mesh detail ${(h * q.scale).toFixed(3)} mm fired.${I.moldStep ? ' Cavity grid ' + I.moldStep.toFixed(3) + ' mm fired.' : ''} ${I.spareLen ? `Printed tube Ø${(I.spareD*k).toFixed(1)} mm to Ø${(I.tipD*k).toFixed(1)} mm nominal tip, ${(I.spareLen*k).toFixed(1)} mm long` : 'No tube. Plan filling separately'}${I.open ? `, ${I.open} open edges` : ''}`), '', 'MOLDS', 'Two-part molds open straight up and down at the widest line (red in the mold-lines picture).', ...(lidded ? ['Molds with side parts: take the lid part off first, straight up. Then slide the sides straight out. If there is no bottom part, the sides also carry the foot of the piece and meet at the pour hole.'] : []), 'The number of parts is calculated from each shape: the fewest that pull off cleanly without changing it.', `Every surface was checked against its own pulling direction: no undercuts. Body draft setting ${p.draft} degrees.`, ...(sum.some(s => s[2].spareLen) ? ['Check drainage through each tube and trim at leather-hard.'] : []), ...(isSet ? ['', 'STEAMER', 'Wall, floor, lid and handle are cast on their own. The floor drops onto the ledge inside the wall. Join the handle to the lid with slip at leather-hard. The lid has no spare: it is an open shell, solid cast it or add your own pour hole at the rim. The wall is a ring: confirm the inlet under the wall and vent on the opposite side.'] : []), '', `Plaster walls ${p.plasterWall} mm. These designs were checked on the computer, not test cast.`, ''].join('\n'));
     const n = Object.keys(files).length, zip = fflate.zipSync(files, { level: 4 }); if (!dl && window.__testDl) dl = window.__testDl; const data = new Blob([zip], { type: 'application/zip' }), sz = (zip.length / 1e6).toFixed(1); if (!dl) { say('warn', 'Downloads are not available in this view. Open the page in claude.ai or the Claude app to save the file.'); return; } say('note', `The zip is ready (${sz} MB). Confirm the download…`); await dl.save({ filename: base + (isSet ? '-set' : '') + '.zip', data }); say('ok', `Saved ${base}${isSet ? '-set' : ''}.zip: ${n} files, ${sz} MB.`);
   } catch (e) { say('warn', e && e.code === 'declined' ? 'Download cancelled.' : 'Export stopped: ' + (e && e.message || e)); } finally { btn.disabled = false; }
 };
