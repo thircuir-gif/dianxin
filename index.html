@@ -896,6 +896,21 @@ const DS = (() => {
         const mine = Math.hypot(x, y) <= .01 || wedgeOf(x, y) === w, kt = lidZ ? Math.floor((lidZ[(ax ? i1 : b) * ny + (ax ? b : i1)] - z0) / h) : nz - 1, u = b0 * nz; for (let k = 0; k < nz; k++) { const v = (1 - t) * L0[u + k] + t * L0[u + nz + k] + (base || k > kflat ? gg : 0); if (v > F[o + k]) { if (m0.cap && mine && k >= kb && k <= kt) { const c = m0.cap(x, y, z0 + k * h); if (v > c) { L1[q + k] = v; if (c > F[o + k]) F[o + k] = c; continue; } } if (mine && k >= kb && k <= kt) { if (v > F[o + k] + .02 && v > -.5) more = true; F[o + k] = v; } L1[q + k] = v; } else L1[q + k] = F[o + k]; } } const T = L0; L0 = L1; L1 = T; }
     }
     } }; close();
+    // Feather the two pulls into the same maximum at the split. Work only
+    // on the dumpling belly, leaving the flat foot and pouring seat intact.
+    if (!sided && p.type === 'xlb') {
+      for (let i=0; i<nx; i++) for (let j=0; j<ny; j++) {
+        const kp = clamp(Math.round((part(x0+i*h,y0+j*h)-z0)/h),1,nz-2);
+        const mid = (i*ny+j)*nz+kp, peak = F[mid], z = z0+kp*h;
+        if (Math.abs(peak)>2.5 || z<1.5) continue;
+        for (const dir of [-1,1]) {
+          const gap = peak-G-F[mid+dir];
+          if (gap<.001) continue;
+          const radius = Math.min(dir<0?z-.7:(nz-kp-1)*h, Math.max(3*h, 2.2+Math.min(1,2*gap)));
+          for (let n=1; n*h<radius; n++) F[mid+dir*n] += gap*(1-sst(0,radius,n*h));
+        }
+      }
+    }
     if (F0) { const H = new Float64Array(91); let vol = 0; for (let q = 0; q < N; q++) if (F0[q] < 0 && F[q] > 0) { vol++; H[Math.min(90, Math.floor(-F0[q] * 10))]++; } let c = 0, d = 90; const few = 8 / (h * h * h); while (d > 0 && (c += H[d]) < few) d--; return { vol: vol * h * h * h, depth: d / 10, spareOk: !sp || sp.m > 0 }; }
     const parts = [{ name: 'top', dir: [0, 0, 1] }, { name: 'bottom', dir: [0, 0, -1] }, ...(wedges || []).map(w => ({ name: w.name, dir: [w.c, w.s, 0] }))]; if (sided && !lidZ) parts[0].off = true; if (!base) parts[1].off = true; if (sided && lidZ) parts[0].name = 'lid';
     const E = { base, F, nx, ny, nz, h, x0, y0, z0, part, lid: lidZ && lid, wedges, wedgeOf, sided, parts, S: S * p.scale, sp, Rsp, Lsp, p };
@@ -1197,7 +1212,7 @@ const FILES = 'long,warp,warpN,whirl,skinK,skinA', KEEP = ['clay', 'shrink', 'fi
 const BK = { dia: 180, wallB: 8, band: 13, fibre: 1, lace2: 1, seed: 4, hoop: { hgt: 52, ledge: 14 }, floor: { hgt: 9, slat: 13, gap: 3, bar: 12 }, lid: { hgt: 34, weave: 12, relief: 1.6 }, loop: { len: 62, hgt: 11, wallB: 7, arch: 26 } };
 const SET = { n: 5, mix: [], lid: 'aside', fit: true, seed: 1 };
 const fresh = t => ({ ...DS.defaults(t), name: DS.TYPES[t].label, own: null });
-let P = { ...fresh('xlb'), seed: 5, clay: 'jade', finish: 'biscuit', exRes: '0.3', wild: 0, set: clone(SET), bk: clone(BK) };
+let P = { ...fresh('xlb'), seed: 5, clay: 'jade', finish: 'biscuit', exRes: '0.22', wild: 0, set: clone(SET), bk: clone(BK) };
 let OWN = load('dianxin-own') || {}; // imported motifs and words: { id: { n, d (base64), label, src } }
 
 // ---------- history ----------
@@ -1404,7 +1419,7 @@ function removeSaved(i) { const L = lib(), [q] = L.splice(i, 1); if (!q) return;
 $('#libUndoBtn').onclick = () => { const g = gone.pop(); if (!g) return; const L = lib(); L.splice(Math.min(g.i, L.length), 0, g.q); store('dianxin-lib', JSON.stringify(L)); drawLib(); drawGone(); };
 function drawLib() { const L = lib(); $('#lib').innerHTML = L.map((q, i) => `<div><span>${esc(q.name)}</span><button data-o="${i}">Open</button><button data-d="${i}">Delete</button></div>`).join(''); $$('#lib button').forEach(b => b.onclick = () => { if (b.dataset.d) removeSaved(+b.dataset.d); else accept(lib()[+b.dataset.o]); }); }
 $('#libSave').onclick = () => { store('dianxin-lib', JSON.stringify([clone(P), ...lib()].slice(0, 60))); gone.forEach(g => g.i++); drawLib(); };
-function accept(q) { if (!q || !DS.TYPES[q.type]) return false; P = { ...fresh(q.type), clay: 'jade', finish: 'biscuit', exRes: '0.3', wild: 0, ...q, set: { ...clone(SET), ...q.set }, bk: { ...clone(BK), ...q.bk } }; push(); sync(); refit = true; if (view === 'set') buildSet(); change(); return true; }
+function accept(q) { if (!q || !DS.TYPES[q.type]) return false; P = { ...fresh(q.type), clay: 'jade', finish: 'biscuit', exRes: '0.22', wild: 0, ...q, set: { ...clone(SET), ...q.set }, bk: { ...clone(BK), ...q.bk } }; push(); sync(); refit = true; if (view === 'set') buildSet(); change(); return true; }
 $('#libFile').onchange = async e => { const f = e.target.files[0]; e.target.value = ''; if (!f) return; try { const j = JSON.parse(await f.text()); if (j.motifs) { Object.assign(OWN, j.motifs); store('dianxin-own', JSON.stringify(OWN)); } if (!accept(j.params)) throw 0; } catch (x) { $('#exMsg').innerHTML = '<div class="warn">This is not a Dianxin settings file.</div>'; } };
 
 // ---------- export ----------
